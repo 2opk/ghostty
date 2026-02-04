@@ -141,6 +141,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = "Reset the terminal to a clean state.",
         }},
 
+        .restart => comptime &.{.{
+            .action = .restart,
+            .title = "Restart Terminal Session",
+            .description = "Kill the current process and start a fresh shell.",
+        }},
+
         .copy_to_clipboard => comptime &.{ .{
             .action = .{ .copy_to_clipboard = .mixed },
             .title = "Copy to Clipboard",

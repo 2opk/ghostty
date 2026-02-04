@@ -5225,6 +5225,14 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             self.renderer_state.terminal.fullReset();
         },
 
+        .restart => {
+            // Clear the child_exited flag so the surface accepts input again
+            self.child_exited = false;
+            // Send restart message to the IO thread which will kill the
+            // current process and start a fresh shell
+            self.queueIo(.{ .restart = {} }, .unlocked);
+        },
+
         .start_search => {
             // To save resources, we don't actually start a search here,
             // we just notify the apprt. The real thread will start when

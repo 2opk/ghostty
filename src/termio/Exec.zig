@@ -226,6 +226,126 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     exec.read_thread.join();
 }
 
+/// Restart the subprocess. This kills the current child process, cleans
+/// up all associated resources (read thread, PTY, watchers), then starts
+/// a fresh subprocess with the same configuration.
+pub fn restart(
+    self: *Exec,
+    alloc: Allocator,
+    io: *termio.Termio,
+    td: *termio.Termio.ThreadData,
+) !void {
+    assert(td.backend == .exec);
+    const exec = &td.backend.exec;
+
+    // 1. Stop the subprocess (sends SIGHUP and waits)
+    if (exec.exited) self.subprocess.externalExit();
+    self.subprocess.stop();
+
+    // 2. Signal the read thread to quit and join it
+    _ = posix.write(exec.read_thread_pipe, "x") catch |err| switch (err) {
+        error.BrokenPipe => {},
+        else => log.warn("error writing to read thread quit pipe err={}", .{err}),
+    };
+
+    if (comptime builtin.os.tag == .windows) {
+        if (windows.kernel32.CancelIoEx(exec.read_thread_fd, null) == 0) {
+            switch (windows.kernel32.GetLastError()) {
+                .NOT_FOUND => {},
+                else => |err| log.warn("error interrupting read thread err={}", .{err}),
+            }
+        }
+    }
+
+    exec.read_thread.join();
+
+    // 3. Clean up old resources
+    posix.close(exec.read_thread_pipe);
+    if (exec.process) |*p| p.deinit();
+    exec.write_stream.deinit();
+    exec.termios_timer.deinit();
+
+    // 4. Close the old PTY so start() can create a new one
+    if (self.subprocess.pty) |*pty| pty.deinit();
+    self.subprocess.pty = null;
+
+    // 5. Start the new subprocess
+    const pty_fds = self.subprocess.start(alloc) catch |err| {
+        if (err != error.ExecFailedInChild) return err;
+        posix.exit(1);
+    };
+
+    // 6. Set up the new process watcher
+    var process: ?xev.Process = if (self.subprocess.process) |v| switch (v) {
+        .fork_exec => |cmd| try xev.Process.init(
+            cmd.pid orelse return error.ProcessNoPid,
+        ),
+        .flatpak => null,
+    } else return error.ProcessNotStarted;
+
+    // 7. Create new quit pipe for the read thread
+    const pipe = try internal_os.pipe();
+    errdefer posix.close(pipe[0]);
+    errdefer posix.close(pipe[1]);
+
+    // 8. Create new write stream
+    var stream = xev.Stream.initFd(pty_fds.write);
+
+    // 9. Create new termios timer
+    var termios_timer = try xev.Timer.init();
+
+    // 10. Spawn new read thread
+    const read_thread = try std.Thread.spawn(
+        .{},
+        if (builtin.os.tag == .windows) ReadThread.threadMainWindows else ReadThread.threadMainPosix,
+        .{ pty_fds.read, io, pipe[0] },
+    );
+    read_thread.setName("io-reader") catch {};
+
+    // 11. Update the thread data with new values (preserving pools)
+    exec.start = try std.time.Instant.now();
+    exec.write_stream = stream;
+    exec.write_queue = .{};
+    exec.process = process;
+    exec.process_wait_c = .{};
+    exec.flatpak_wait_c = .{};
+    exec.read_thread = read_thread;
+    exec.read_thread_pipe = pipe[1];
+    exec.read_thread_fd = pty_fds.read;
+    exec.termios_timer = termios_timer;
+    exec.termios_timer_c = .{};
+    exec.termios_timer_running = true;
+    exec.termios_mode = .{};
+    exec.exited = false;
+
+    // 12. Start the process watcher
+    if (exec.process) |*p| p.wait(
+        td.loop,
+        &exec.process_wait_c,
+        termio.Termio.ThreadData,
+        td,
+        processExit,
+    ) else if (comptime build_config.flatpak) flatpak: {
+        switch (self.subprocess.process orelse break :flatpak) {
+            .flatpak => |*c| c.waitXev(
+                td.loop,
+                &td.backend.exec.flatpak_wait_c,
+                termio.Termio.ThreadData,
+                td,
+                flatpakExit,
+            ),
+            .fork_exec => {},
+        }
+    }
+
+    // 13. Start the termios timer (not on Windows)
+    if (comptime builtin.os.tag != .windows) {
+        _ = termiosTimer(td, undefined, undefined, {});
+    }
+
+    log.info("session restarted successfully", .{});
+}
+
 pub fn focusGained(
     self: *Exec,
     td: *termio.Termio.ThreadData,
@@ -921,11 +1041,9 @@ const Subprocess = struct {
                 _ = posix.close(pty.slave);
             }
 
-            // Successful start we can clear out some memory.
-            if (self.env) |*env| {
-                env.deinit();
-                self.env = null;
-            }
+            // Note: we intentionally do NOT free self.env here so that
+            // it can be reused if the session is restarted. The env will
+            // be freed in deinit().
         };
 
         log.debug("starting command command={f}", .{ArgsFormatter{ .args = self.args }});

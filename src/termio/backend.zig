@@ -52,6 +52,17 @@ pub const Backend = union(Kind) {
         }
     }
 
+    pub fn restart(
+        self: *Backend,
+        alloc: Allocator,
+        io: *termio.Termio,
+        td: *termio.Termio.ThreadData,
+    ) !void {
+        switch (self.*) {
+            .exec => |*exec| try exec.restart(alloc, io, td),
+        }
+    }
+
     pub fn focusGained(
         self: *Backend,
         td: *termio.Termio.ThreadData,

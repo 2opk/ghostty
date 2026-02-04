@@ -6145,6 +6145,13 @@ pub const Keybinds = struct {
             .{ .reset_font_size = {} },
         );
 
+        // Restart session (Cmd+R on macOS, Ctrl+R on others)
+        try self.set.put(
+            alloc,
+            .{ .key = .{ .unicode = 'r' }, .mods = inputpkg.ctrlOrSuper(.{}) },
+            .{ .restart = {} },
+        );
+
         try self.set.put(
             alloc,
             .{ .key = .{ .unicode = 'j' }, .mods = .{ .shift = true, .ctrl = true, .super = true } },

@@ -73,6 +73,10 @@ pub const Message = union(enum) {
     /// The surface gained or lost focus.
     focused: bool,
 
+    /// Restart the child process. This kills the current subprocess and
+    /// starts a fresh one, effectively restarting the terminal session.
+    restart: void,
+
     /// Write where the data fits in the union.
     write_small: WriteReq.Small,
 

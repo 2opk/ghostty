@@ -346,6 +346,14 @@ pub const Action = union(enum) {
     /// enter after to get a new prompt.
     reset,
 
+    /// Restart the terminal session.
+    ///
+    /// This kills the current child process and starts a fresh shell.
+    /// This is useful when a program hangs (e.g. an unresponsive SSH
+    /// session) and you want to get back to a local shell without
+    /// closing the terminal surface.
+    restart,
+
     /// Copy the selected text to the clipboard.
     copy_to_clipboard: CopyToClipboard,
 

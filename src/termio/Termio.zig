@@ -376,6 +376,23 @@ pub fn threadExit(self: *Termio, data: *ThreadData) void {
     self.backend.threadExit(data);
 }
 
+/// Restart the terminal session. This kills the current child process,
+/// resets the terminal state, and starts a fresh shell.
+pub fn restart(self: *Termio, data: *ThreadData) !void {
+    // Reset the terminal state under the renderer lock
+    {
+        self.renderer_state.mutex.lock();
+        defer self.renderer_state.mutex.unlock();
+        self.terminal.fullReset();
+    }
+
+    // Restart the backend (kills old process, starts new one)
+    try self.backend.restart(self.alloc, self, data);
+
+    // Notify the renderer to repaint
+    self.renderer_wakeup.notify() catch {};
+}
+
 /// Send a message to the the mailbox. Depending on the mailbox type in
 /// use this may process now or it may just enqueue and process later.
 ///
